@@ -1,5 +1,5 @@
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use sysinfo::{System, SystemExt};
 use crate::alerts::threshold_alerts;
 use crate::config::Config;
@@ -7,6 +7,7 @@ use crate::metrics::collect_system_metrics;
 use crate::notifications::NotificationManager;
 use crate::security::{perform_security_analysis, generate_recommendations};
 use crate::types::{MetricsScope, SystemMetrics};
+use crate::watchdog::Watchdog;
 
 enum LoopControl {
     Continue,
@@ -43,7 +44,14 @@ pub fn run_daemon(config: &Config) {
     #[cfg(not(target_os = "macos"))]
     sys.refresh_components_list();
 
+    for rule in &config.watch {
+        if let Some(problem) = rule.problem() {
+            log::warn!("Ignoring [[watch]] rule for {:?}: {problem}", rule.process);
+        }
+    }
+
     let mut notification_manager = NotificationManager::new(config.notifications.cooldown_secs);
+    let mut watchdog = Watchdog::default();
     let interval = Duration::from_secs(config.daemon.check_interval_secs);
     let max_history = 10;
     let mut metrics_history: Vec<SystemMetrics> = Vec::with_capacity(max_history);
@@ -58,7 +66,9 @@ pub fn run_daemon(config: &Config) {
             metrics.memory_percent(),
         );
 
-        notification_manager.dispatch(&threshold_alerts(&metrics, config), config);
+        let mut active_alerts = threshold_alerts(&metrics, config);
+        active_alerts.extend(watchdog.evaluate(&config.watch, &metrics.process_metrics, Instant::now()));
+        notification_manager.dispatch(&active_alerts, config);
 
         metrics_history.push(metrics);
         if metrics_history.len() > max_history {
@@ -93,7 +103,6 @@ pub fn run_daemon(config: &Config) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     #[test]
     fn a_signal_stops_the_loop_without_waiting_for_the_interval() {

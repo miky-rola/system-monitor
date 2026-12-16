@@ -9,6 +9,30 @@ pub struct Config {
     pub notifications: NotificationConfig,
     pub daemon: DaemonConfig,
     pub coolant: CoolantConfig,
+    pub watch: Vec<WatchRule>,
+}
+
+#[derive(Debug, Deserialize, Clone, PartialEq)]
+pub struct WatchRule {
+    pub process: String,
+    #[serde(default)]
+    pub memory_mb: Option<f64>,
+    #[serde(default)]
+    pub cpu_percent: Option<f64>,
+    #[serde(default)]
+    pub for_secs: u64,
+}
+
+impl WatchRule {
+    pub fn problem(&self) -> Option<&'static str> {
+        if self.process.trim().is_empty() {
+            Some("its process name is empty")
+        } else if self.memory_mb.is_none() && self.cpu_percent.is_none() {
+            Some("it sets neither memory_mb nor cpu_percent")
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Clone, PartialEq)]
@@ -201,6 +225,19 @@ pub fn display_config(config: &Config) {
     println!("  enabled = {}", config.coolant.enabled);
     println!("  top_processes = {}", config.coolant.top_processes);
     println!("  nice_level = {}", config.coolant.nice_level);
+
+    for rule in &config.watch {
+        println!();
+        println!("[[watch]]");
+        println!("  process = {:?}", rule.process);
+        if let Some(memory_mb) = rule.memory_mb {
+            println!("  memory_mb = {memory_mb}");
+        }
+        if let Some(cpu_percent) = rule.cpu_percent {
+            println!("  cpu_percent = {cpu_percent}");
+        }
+        println!("  for_secs = {}", rule.for_secs);
+    }
 }
 
 #[cfg(test)]
@@ -244,6 +281,7 @@ mod tests {
                 top_processes: 3,
                 nice_level: 15,
             },
+            watch: Vec::new(),
         });
     }
 
@@ -296,6 +334,16 @@ check_interval_secs = 120
 enabled = false
 top_processes = 5
 nice_level = 10
+
+[[watch]]
+process = "ollama"
+memory_mb = 8192
+cpu_percent = 100
+for_secs = 300
+
+[[watch]]
+process = "node"
+memory_mb = 4096
 "#;
         let config: Config = toml::from_str(toml_content).unwrap();
 
@@ -331,6 +379,20 @@ nice_level = 10
                 top_processes: 5,
                 nice_level: 10,
             },
+            watch: vec![
+                WatchRule {
+                    process: "ollama".to_string(),
+                    memory_mb: Some(8192.0),
+                    cpu_percent: Some(100.0),
+                    for_secs: 300,
+                },
+                WatchRule {
+                    process: "node".to_string(),
+                    memory_mb: Some(4096.0),
+                    cpu_percent: None,
+                    for_secs: 0,
+                },
+            ],
         });
     }
 
@@ -347,6 +409,31 @@ nice_level = 10
 
         let config = load(Some(tmpfile.path()));
         assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn a_watch_rule_needs_a_process_name_and_a_limit() {
+        let rule = |process: &str, memory_mb, cpu_percent| WatchRule {
+            process: process.to_string(),
+            memory_mb,
+            cpu_percent,
+            for_secs: 0,
+        };
+
+        assert_eq!(
+            [
+                rule("node", Some(1.0), None).problem(),
+                rule("node", None, Some(1.0)).problem(),
+                rule("node", None, None).problem(),
+                rule("  ", Some(1.0), None).problem(),
+            ],
+            [
+                None,
+                None,
+                Some("it sets neither memory_mb nor cpu_percent"),
+                Some("its process name is empty"),
+            ]
+        );
     }
 
     fn load_from(contents: &str) -> Config {

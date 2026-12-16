@@ -16,6 +16,7 @@ mod notifications;
 mod daemon;
 mod coolant;
 mod status;
+mod watchdog;
 mod webhook;
 #[cfg(target_os = "macos")]
 mod temperature;

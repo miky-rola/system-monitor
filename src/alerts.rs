@@ -1,12 +1,19 @@
 use crate::config::Config;
 use crate::types::SystemMetrics;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WatchMetric {
+    Memory,
+    Cpu,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AlertSource {
     Cpu,
     Memory,
     Temperature,
     Disk,
+    Watch { process: String, metric: WatchMetric },
 }
 
 impl AlertSource {
@@ -16,6 +23,8 @@ impl AlertSource {
             Self::Memory => "memory",
             Self::Temperature => "temperature",
             Self::Disk => "disk",
+            Self::Watch { metric: WatchMetric::Memory, .. } => "watch_memory",
+            Self::Watch { metric: WatchMetric::Cpu, .. } => "watch_cpu",
         }
     }
 }
@@ -87,8 +96,10 @@ mod tests {
                 AlertSource::Memory.slug(),
                 AlertSource::Temperature.slug(),
                 AlertSource::Disk.slug(),
+                AlertSource::Watch { process: "node".to_string(), metric: WatchMetric::Memory }.slug(),
+                AlertSource::Watch { process: "node".to_string(), metric: WatchMetric::Cpu }.slug(),
             ],
-            ["cpu", "memory", "temperature", "disk"]
+            ["cpu", "memory", "temperature", "disk", "watch_memory", "watch_cpu"]
         );
     }
 
