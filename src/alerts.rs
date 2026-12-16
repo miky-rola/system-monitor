@@ -9,6 +9,17 @@ pub enum AlertSource {
     Disk,
 }
 
+impl AlertSource {
+    pub fn slug(&self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Memory => "memory",
+            Self::Temperature => "temperature",
+            Self::Disk => "disk",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Alert {
     pub source: AlertSource,
@@ -67,6 +78,19 @@ pub fn threshold_alerts(metrics: &SystemMetrics, config: &Config) -> Vec<Alert> 
 mod tests {
     use super::*;
     use crate::types::{DiskMetrics, TemperatureReading};
+
+    #[test]
+    fn every_source_has_a_distinct_slug() {
+        assert_eq!(
+            [
+                AlertSource::Cpu.slug(),
+                AlertSource::Memory.slug(),
+                AlertSource::Temperature.slug(),
+                AlertSource::Disk.slug(),
+            ],
+            ["cpu", "memory", "temperature", "disk"]
+        );
+    }
 
     #[test]
     fn nothing_alerts_below_the_thresholds() {

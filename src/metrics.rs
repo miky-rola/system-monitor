@@ -27,6 +27,15 @@ pub fn collect_system_metrics(sys: &mut System, scope: MetricsScope) -> SystemMe
     }
 }
 
+pub fn sample_once(scope: MetricsScope) -> (System, SystemMetrics) {
+    let mut sys = System::new_all();
+    sys.refresh_processes();
+    std::thread::sleep(System::MINIMUM_CPU_UPDATE_INTERVAL);
+    sys.refresh_all();
+    let metrics = collect_system_metrics(&mut sys, scope);
+    (sys, metrics)
+}
+
 fn collect_disk_metrics(sys: &mut System) -> HashMap<String, DiskMetrics> {
     let mut metrics = HashMap::new();
 
@@ -250,6 +259,34 @@ mod tests {
     fn hottest_returns_none_without_match() {
         let comps = components(&[("battery", 30.0)]);
         assert!(hottest(&comps, &["cpu", "gpu"]).is_none());
+    }
+
+    #[test]
+    fn a_single_sample_measures_per_process_cpu() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use sysinfo::PidExt;
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let burner = {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            })
+        };
+
+        let (_, metrics) = sample_once(MetricsScope::Light);
+        stop.store(true, Ordering::Relaxed);
+        burner.join().unwrap();
+
+        let own_cpu = metrics
+            .process_metrics
+            .iter()
+            .find(|process| process.pid.as_u32() == std::process::id())
+            .map(|process| process.cpu_usage);
+        assert!(own_cpu > Some(0.0), "own process CPU was {own_cpu:?}");
     }
 
     fn temp_root_with_files() -> tempfile::TempDir {

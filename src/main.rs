@@ -15,6 +15,7 @@ mod config;
 mod notifications;
 mod daemon;
 mod coolant;
+mod status;
 #[cfg(target_os = "macos")]
 mod temperature;
 
@@ -56,6 +57,29 @@ enum Commands {
     ShowTempFiles,
     CleanTemp,
     Config,
+    Status(StatusFlags),
+}
+
+#[derive(clap::Args)]
+#[group(multiple = false)]
+struct StatusFlags {
+    #[arg(long)]
+    short: bool,
+
+    #[arg(long)]
+    json: bool,
+}
+
+impl From<StatusFlags> for status::StatusFormat {
+    fn from(flags: StatusFlags) -> Self {
+        if flags.json {
+            Self::Json
+        } else if flags.short {
+            Self::Short
+        } else {
+            Self::Full
+        }
+    }
 }
 
 fn prompt_temp_file_age() -> Option<TempFileAge> {
@@ -260,13 +284,29 @@ fn main() {
         cfg.daemon.check_interval_secs = interval;
     }
 
-    println!("Advanced System Performance Monitor v{} Starting...\n", env!("CARGO_PKG_VERSION"));
+    let command = cli.command.unwrap_or(Commands::Monitor);
 
-    match cli.command {
-        None | Some(Commands::Monitor) => run_monitor(&cfg),
-        Some(Commands::Daemon) => daemon::run_daemon(&cfg),
-        Some(Commands::ShowTempFiles) => run_show_temp_files(),
-        Some(Commands::CleanTemp) => run_clean_temp(),
-        Some(Commands::Config) => config::display_config(&cfg),
+    match &command {
+        Commands::Monitor
+        | Commands::Daemon
+        | Commands::ShowTempFiles
+        | Commands::CleanTemp
+        | Commands::Config => {
+            println!("Advanced System Performance Monitor v{} Starting...\n", env!("CARGO_PKG_VERSION"));
+        }
+        Commands::Status(_) => {}
+    }
+
+    match command {
+        Commands::Monitor => run_monitor(&cfg),
+        Commands::Daemon => daemon::run_daemon(&cfg),
+        Commands::ShowTempFiles => run_show_temp_files(),
+        Commands::CleanTemp => run_clean_temp(),
+        Commands::Config => config::display_config(&cfg),
+        Commands::Status(flags) => {
+            let (_, metrics) = metrics::sample_once(MetricsScope::Light);
+            let snapshot = status::StatusSnapshot::capture(&metrics, &cfg);
+            println!("{}", snapshot.render(flags.into()));
+        }
     }
 }

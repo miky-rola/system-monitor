@@ -112,6 +112,19 @@ pub struct ProcessMetrics {
     pub disk_usage: u64,
 }
 
+#[cfg(test)]
+impl ProcessMetrics {
+    pub fn fixture(name: &str, pid: u32, cpu_usage: f32, memory_usage: u64) -> Self {
+        Self {
+            name: name.to_string(),
+            pid: sysinfo::Pid::from(pid as usize),
+            cpu_usage,
+            memory_usage,
+            disk_usage: 0,
+        }
+    }
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct TempFileMetrics {
     pub total_size: u64,
