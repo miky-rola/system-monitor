@@ -22,15 +22,21 @@ pub struct CoolantReport {
     pub errors: Vec<String>,
 }
 
+pub fn is_protected(process: &ProcessMetrics) -> bool {
+    let pid = process.pid.as_u32();
+    pid == std::process::id()
+        || pid == 0
+        || pid == 1
+        || CRITICAL_PROCESSES.contains(&process.name.to_lowercase().as_str())
+}
+
 pub fn select_targets<'a>(
     processes: &'a [ProcessMetrics],
     cfg: &CoolantConfig,
 ) -> Vec<&'a ProcessMetrics> {
-    let self_pid = std::process::id();
     let mut candidates: Vec<&ProcessMetrics> = processes
         .iter()
         .filter(|process| {
-            let pid = process.pid.as_u32();
             let name = process.name.to_lowercase();
             let listed = |patterns: &[String]| {
                 patterns
@@ -39,10 +45,7 @@ pub fn select_targets<'a>(
                     .any(|pattern| !pattern.is_empty() && name.contains(&pattern))
             };
             process.cpu_usage > MIN_CPU_PERCENT
-                && pid != self_pid
-                && pid != 0
-                && pid != 1
-                && !CRITICAL_PROCESSES.contains(&name.as_str())
+                && !is_protected(process)
                 && (cfg.allow.is_empty() || listed(&cfg.allow))
                 && !listed(&cfg.deny)
         })

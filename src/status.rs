@@ -36,6 +36,17 @@ pub struct ProcessSummary {
     pub memory_bytes: u64,
 }
 
+impl From<&ProcessMetrics> for ProcessSummary {
+    fn from(process: &ProcessMetrics) -> Self {
+        Self {
+            name: process.name.clone(),
+            pid: process.pid.as_u32(),
+            cpu_percent: round_to_tenth(f64::from(process.cpu_usage)),
+            memory_bytes: process.memory_usage,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 pub struct StatusSnapshot {
     pub schema_version: u32,
@@ -60,7 +71,11 @@ impl StatusSnapshot {
             })
             .collect();
 
-        let mut busiest: Vec<&ProcessMetrics> = metrics.process_metrics.iter().collect();
+        let mut busiest: Vec<&ProcessMetrics> = metrics
+            .process_metrics
+            .iter()
+            .filter(|process| process.pid.as_u32() != std::process::id())
+            .collect();
         busiest.sort_by(|a, b| b.cpu_usage.total_cmp(&a.cpu_usage));
 
         Self {
@@ -80,12 +95,7 @@ impl StatusSnapshot {
             top_processes: busiest
                 .into_iter()
                 .take(TOP_PROCESS_COUNT)
-                .map(|process| ProcessSummary {
-                    name: process.name.clone(),
-                    pid: process.pid.as_u32(),
-                    cpu_percent: round_to_tenth(f64::from(process.cpu_usage)),
-                    memory_bytes: process.memory_usage,
-                })
+                .map(ProcessSummary::from)
                 .collect(),
         }
     }
@@ -113,9 +123,6 @@ impl StatusSnapshot {
                 parts.join(" | ")
             }
             StatusFormat::Full => {
-                let reading = |value: Option<f64>, unit: &str| {
-                    value.map_or_else(|| "n/a".to_string(), |value| format!("{value:.1}{unit}"))
-                };
                 let mut lines = vec![
                     format!("Health:      {}", match self.health {
                         Health::Ok => "OK",
@@ -123,9 +130,9 @@ impl StatusSnapshot {
                     }),
                     format!("CPU:         {:.1}%", self.cpu_percent),
                     format!("Memory:      {:.1}%", self.memory_percent),
-                    format!("Swap:        {}", reading(self.swap_percent, "%")),
-                    format!("Temperature: {}", reading(self.temperature_celsius, "°C")),
-                    format!("Disk:        {}", reading(self.disk_percent, "% (fullest)")),
+                    format!("Swap:        {}", optional_reading(self.swap_percent, "%")),
+                    format!("Temperature: {}", optional_reading(self.temperature_celsius, "°C")),
+                    format!("Disk:        {}", optional_reading(self.disk_percent, "% (fullest)")),
                 ];
                 if self.alerts.is_empty() {
                     lines.push("Alerts:      none".to_string());
@@ -139,6 +146,10 @@ impl StatusSnapshot {
             }
         }
     }
+}
+
+pub fn optional_reading(value: Option<f64>, unit: &str) -> String {
+    value.map_or_else(|| "n/a".to_string(), |value| format!("{value:.1}{unit}"))
 }
 
 fn round_to_tenth(value: f64) -> f64 {
@@ -238,6 +249,27 @@ mod tests {
                     memory_bytes: u64::from(n),
                 })
                 .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn the_sampling_process_is_left_out_of_the_busiest_list() {
+        let mut metrics = SystemMetrics::fixture(10.0, 40, 100);
+        metrics.process_metrics = vec![
+            ProcessMetrics::fixture("system-monitor", std::process::id(), 99.0, 1),
+            ProcessMetrics::fixture("node", 42, 20.0, 2),
+        ];
+
+        let snapshot = StatusSnapshot::capture(&metrics, &Config::default());
+
+        assert_eq!(
+            snapshot.top_processes,
+            vec![ProcessSummary {
+                name: "node".to_string(),
+                pid: 42,
+                cpu_percent: 20.0,
+                memory_bytes: 2,
+            }]
         );
     }
 

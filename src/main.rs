@@ -15,6 +15,7 @@ mod config;
 mod notifications;
 mod daemon;
 mod coolant;
+mod doctor;
 mod auto_coolant;
 mod status;
 mod watchdog;
@@ -61,6 +62,16 @@ enum Commands {
     CleanTemp,
     Config,
     Status(StatusFlags),
+    Doctor(DoctorFlags),
+}
+
+#[derive(clap::Args)]
+struct DoctorFlags {
+    #[arg(long)]
+    prompt: bool,
+
+    #[arg(long)]
+    copy: bool,
 }
 
 #[derive(clap::Args)]
@@ -297,7 +308,7 @@ fn main() {
         | Commands::Config => {
             println!("Advanced System Performance Monitor v{} Starting...\n", env!("CARGO_PKG_VERSION"));
         }
-        Commands::Status(_) => {}
+        Commands::Status(_) | Commands::Doctor(_) => {}
     }
 
     match command {
@@ -310,6 +321,19 @@ fn main() {
             let (_, metrics) = metrics::sample_once(MetricsScope::Light);
             let snapshot = status::StatusSnapshot::capture(&metrics, &cfg);
             println!("{}", snapshot.render(flags.into()));
+        }
+        Commands::Doctor(flags) => {
+            let format = if flags.prompt {
+                doctor::DoctorFormat::Prompt
+            } else {
+                doctor::DoctorFormat::Report
+            };
+            let destination = if flags.copy {
+                doctor::Destination::StdoutAndClipboard
+            } else {
+                doctor::Destination::Stdout
+            };
+            doctor::run(&cfg, format, destination);
         }
     }
 }
