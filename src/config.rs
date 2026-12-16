@@ -302,6 +302,13 @@ mod tests {
     }
 
     #[test]
+    fn the_example_config_matches_the_defaults() {
+        let example: Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
+
+        assert_eq!(example, Config::default());
+    }
+
+    #[test]
     fn partial_toml_fills_missing_fields_with_defaults() {
         let toml_content = r#"
 [thresholds]
