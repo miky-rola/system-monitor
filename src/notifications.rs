@@ -24,10 +24,7 @@ impl NotificationManager {
         }
 
         for alert in self.due(active, Instant::now()) {
-            match deliver_notification(&alert.title, &alert.body) {
-                Ok(()) => log::info!("Notification sent: {}", alert.title),
-                Err(e) => log::warn!("Failed to send notification: {e}"),
-            }
+            deliver(alert, config);
         }
     }
 
@@ -47,6 +44,22 @@ impl NotificationManager {
 
         self.previously_active = active.iter().map(|alert| alert.source.clone()).collect();
         due
+    }
+}
+
+fn deliver(alert: &Alert, config: &Config) {
+    if config.notifications.desktop {
+        match deliver_notification(&alert.title, &alert.body) {
+            Ok(()) => log::info!("Notification sent: {}", alert.title),
+            Err(e) => log::warn!("Failed to send notification: {e}"),
+        }
+    }
+
+    if let Some(url) = &config.notifications.webhook_url {
+        match crate::webhook::post_alert(url, config.notifications.webhook_format, alert) {
+            Ok(()) => log::info!("Webhook sent: {}", alert.title),
+            Err(e) => log::warn!("Failed to send webhook: {e}"),
+        }
     }
 }
 

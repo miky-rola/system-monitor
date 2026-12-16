@@ -33,11 +33,25 @@ pub struct ThresholdConfig {
 #[serde(default)]
 pub struct NotificationConfig {
     pub enabled: bool,
+    pub desktop: bool,
     pub cpu_alert: bool,
     pub memory_alert: bool,
     pub temperature_alert: bool,
     pub disk_alert: bool,
     pub cooldown_secs: u64,
+    pub webhook_url: Option<String>,
+    pub webhook_format: WebhookFormat,
+}
+
+#[derive(Debug, Default, Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum WebhookFormat {
+    #[default]
+    Auto,
+    Generic,
+    Slack,
+    Discord,
+    Ntfy,
 }
 
 #[derive(Debug, Deserialize, Clone, PartialEq)]
@@ -80,11 +94,14 @@ impl Default for NotificationConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            desktop: true,
             cpu_alert: true,
             memory_alert: true,
             temperature_alert: true,
             disk_alert: true,
             cooldown_secs: 300,
+            webhook_url: None,
+            webhook_format: WebhookFormat::Auto,
         }
     }
 }
@@ -124,10 +141,26 @@ pub fn load(path: Option<&Path>) -> Config {
         return Config::default();
     };
 
-    toml::from_str(&contents).unwrap_or_else(|e| {
+    let mut config: Config = toml::from_str(&contents).unwrap_or_else(|e| {
         log::warn!("Failed to parse config at {}: {e}", config_path.display());
         Config::default()
-    })
+    });
+
+    let webhook_url = config
+        .notifications
+        .webhook_url
+        .take()
+        .filter(|url| !url.trim().is_empty());
+    config.notifications.webhook_url = match webhook_url.as_deref().map(crate::webhook::validate_url) {
+        Some(Ok(())) => webhook_url,
+        Some(Err(reason)) => {
+            log::warn!("Ignoring notifications.webhook_url: {reason}");
+            None
+        }
+        None => None,
+    };
+
+    config
 }
 
 pub fn display_config(config: &Config) {
@@ -149,11 +182,17 @@ pub fn display_config(config: &Config) {
     println!();
     println!("[notifications]");
     println!("  enabled = {}", config.notifications.enabled);
+    println!("  desktop = {}", config.notifications.desktop);
     println!("  cpu_alert = {}", config.notifications.cpu_alert);
     println!("  memory_alert = {}", config.notifications.memory_alert);
     println!("  temperature_alert = {}", config.notifications.temperature_alert);
     println!("  disk_alert = {}", config.notifications.disk_alert);
     println!("  cooldown_secs = {}", config.notifications.cooldown_secs);
+    match &config.notifications.webhook_url {
+        Some(url) => println!("  webhook_url = (set, host {})", crate::webhook::host_of(url)),
+        None => println!("  webhook_url = (not set)"),
+    }
+    println!("  webhook_format = {}", format!("{:?}", config.notifications.webhook_format).to_lowercase());
     println!();
     println!("[daemon]");
     println!("  check_interval_secs = {}", config.daemon.check_interval_secs);
@@ -188,11 +227,14 @@ mod tests {
             },
             notifications: NotificationConfig {
                 enabled: true,
+                desktop: true,
                 cpu_alert: true,
                 memory_alert: true,
                 temperature_alert: true,
                 disk_alert: true,
                 cooldown_secs: 300,
+                webhook_url: None,
+                webhook_format: WebhookFormat::Auto,
             },
             daemon: DaemonConfig {
                 check_interval_secs: 60,
@@ -238,11 +280,14 @@ browser_memory_mb = 1024.0
 
 [notifications]
 enabled = false
+desktop = false
 cpu_alert = false
 memory_alert = true
 temperature_alert = false
 disk_alert = true
 cooldown_secs = 600
+webhook_url = "https://ntfy.example.com/alerts"
+webhook_format = "ntfy"
 
 [daemon]
 check_interval_secs = 120
@@ -269,11 +314,14 @@ nice_level = 10
             },
             notifications: NotificationConfig {
                 enabled: false,
+                desktop: false,
                 cpu_alert: false,
                 memory_alert: true,
                 temperature_alert: false,
                 disk_alert: true,
                 cooldown_secs: 600,
+                webhook_url: Some("https://ntfy.example.com/alerts".to_string()),
+                webhook_format: WebhookFormat::Ntfy,
             },
             daemon: DaemonConfig {
                 check_interval_secs: 120,
@@ -299,6 +347,36 @@ nice_level = 10
 
         let config = load(Some(tmpfile.path()));
         assert_eq!(config, Config::default());
+    }
+
+    fn load_from(contents: &str) -> Config {
+        let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+        tmpfile.write_all(contents.as_bytes()).unwrap();
+        load(Some(tmpfile.path()))
+    }
+
+    #[test]
+    fn a_valid_webhook_url_is_kept() {
+        let config = load_from("[notifications]\nwebhook_url = \"https://hooks.slack.com/services/T/B/x\"\n");
+
+        assert_eq!(
+            config.notifications.webhook_url.as_deref(),
+            Some("https://hooks.slack.com/services/T/B/x")
+        );
+    }
+
+    #[test]
+    fn a_webhook_url_with_an_unsupported_scheme_is_dropped() {
+        let config = load_from("[notifications]\nwebhook_url = \"file:///etc/passwd\"\n");
+
+        assert_eq!(config.notifications.webhook_url, None);
+    }
+
+    #[test]
+    fn an_empty_webhook_url_counts_as_unset() {
+        let config = load_from("[notifications]\nwebhook_url = \"\"\n");
+
+        assert_eq!(config.notifications.webhook_url, None);
     }
 
     #[test]
