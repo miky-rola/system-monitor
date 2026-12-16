@@ -15,6 +15,7 @@ mod config;
 mod notifications;
 mod daemon;
 mod coolant;
+mod auto_coolant;
 mod status;
 mod watchdog;
 mod webhook;

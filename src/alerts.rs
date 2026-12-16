@@ -14,6 +14,7 @@ pub enum AlertSource {
     Temperature,
     Disk,
     Watch { process: String, metric: WatchMetric },
+    Coolant,
 }
 
 impl AlertSource {
@@ -25,6 +26,7 @@ impl AlertSource {
             Self::Disk => "disk",
             Self::Watch { metric: WatchMetric::Memory, .. } => "watch_memory",
             Self::Watch { metric: WatchMetric::Cpu, .. } => "watch_cpu",
+            Self::Coolant => "coolant",
         }
     }
 }
@@ -98,8 +100,9 @@ mod tests {
                 AlertSource::Disk.slug(),
                 AlertSource::Watch { process: "node".to_string(), metric: WatchMetric::Memory }.slug(),
                 AlertSource::Watch { process: "node".to_string(), metric: WatchMetric::Cpu }.slug(),
+                AlertSource::Coolant.slug(),
             ],
-            ["cpu", "memory", "temperature", "disk", "watch_memory", "watch_cpu"]
+            ["cpu", "memory", "temperature", "disk", "watch_memory", "watch_cpu", "coolant"]
         );
     }
 

@@ -1,10 +1,12 @@
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use sysinfo::{System, SystemExt};
-use crate::alerts::threshold_alerts;
+use crate::alerts::{threshold_alerts, Alert, AlertSource};
+use crate::auto_coolant::CoolantGovernor;
 use crate::config::Config;
+use crate::coolant::apply_coolant;
 use crate::metrics::collect_system_metrics;
-use crate::notifications::NotificationManager;
+use crate::notifications::{announce, NotificationManager};
 use crate::security::{perform_security_analysis, generate_recommendations};
 use crate::types::{MetricsScope, SystemMetrics};
 use crate::watchdog::Watchdog;
@@ -52,6 +54,7 @@ pub fn run_daemon(config: &Config) {
 
     let mut notification_manager = NotificationManager::new(config.notifications.cooldown_secs);
     let mut watchdog = Watchdog::default();
+    let mut coolant_governor = CoolantGovernor::default();
     let interval = Duration::from_secs(config.daemon.check_interval_secs);
     let max_history = 10;
     let mut metrics_history: Vec<SystemMetrics> = Vec::with_capacity(max_history);
@@ -69,6 +72,31 @@ pub fn run_daemon(config: &Config) {
         let mut active_alerts = threshold_alerts(&metrics, config);
         active_alerts.extend(watchdog.evaluate(&config.watch, &metrics.process_metrics, Instant::now()));
         notification_manager.dispatch(&active_alerts, config);
+
+        let coolant_targets = coolant_governor.targets(&metrics, config);
+        if !coolant_targets.is_empty() {
+            let report = apply_coolant(&coolant_targets, &config.coolant);
+            for error in &report.errors {
+                log::warn!("Coolant failed: {error}");
+            }
+            if !report.cooled.is_empty() {
+                let body = format!(
+                    "Temperature stayed over {}°C for {} checks; lowered priority of {}",
+                    config.thresholds.temperature_celsius,
+                    config.coolant.consecutive_checks,
+                    report.cooled.join(", "),
+                );
+                log::info!("Coolant applied: {body}");
+                announce(
+                    &Alert {
+                        source: AlertSource::Coolant,
+                        title: "Coolant applied".to_string(),
+                        body,
+                    },
+                    config,
+                );
+            }
+        }
 
         metrics_history.push(metrics);
         if metrics_history.len() > max_history {

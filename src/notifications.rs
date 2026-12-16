@@ -47,6 +47,12 @@ impl NotificationManager {
     }
 }
 
+pub fn announce(alert: &Alert, config: &Config) {
+    if config.notifications.enabled {
+        deliver(alert, config);
+    }
+}
+
 fn deliver(alert: &Alert, config: &Config) {
     if config.notifications.desktop {
         match deliver_notification(&alert.title, &alert.body) {

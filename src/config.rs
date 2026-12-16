@@ -90,6 +90,10 @@ pub struct CoolantConfig {
     pub enabled: bool,
     pub top_processes: usize,
     pub nice_level: i32,
+    pub auto_daemon: bool,
+    pub consecutive_checks: u32,
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
 }
 
 impl Default for MonitoringConfig {
@@ -144,6 +148,10 @@ impl Default for CoolantConfig {
             enabled: true,
             top_processes: 3,
             nice_level: 15,
+            auto_daemon: false,
+            consecutive_checks: 3,
+            allow: Vec::new(),
+            deny: Vec::new(),
         }
     }
 }
@@ -225,6 +233,10 @@ pub fn display_config(config: &Config) {
     println!("  enabled = {}", config.coolant.enabled);
     println!("  top_processes = {}", config.coolant.top_processes);
     println!("  nice_level = {}", config.coolant.nice_level);
+    println!("  auto_daemon = {}", config.coolant.auto_daemon);
+    println!("  consecutive_checks = {}", config.coolant.consecutive_checks);
+    println!("  allow = {:?}", config.coolant.allow);
+    println!("  deny = {:?}", config.coolant.deny);
 
     for rule in &config.watch {
         println!();
@@ -280,6 +292,10 @@ mod tests {
                 enabled: true,
                 top_processes: 3,
                 nice_level: 15,
+                auto_daemon: false,
+                consecutive_checks: 3,
+                allow: Vec::new(),
+                deny: Vec::new(),
             },
             watch: Vec::new(),
         });
@@ -334,6 +350,10 @@ check_interval_secs = 120
 enabled = false
 top_processes = 5
 nice_level = 10
+auto_daemon = true
+consecutive_checks = 2
+allow = ["ollama", "node"]
+deny = ["postgres"]
 
 [[watch]]
 process = "ollama"
@@ -378,6 +398,10 @@ memory_mb = 4096
                 enabled: false,
                 top_processes: 5,
                 nice_level: 10,
+                auto_daemon: true,
+                consecutive_checks: 2,
+                allow: vec!["ollama".to_string(), "node".to_string()],
+                deny: vec!["postgres".to_string()],
             },
             watch: vec![
                 WatchRule {
