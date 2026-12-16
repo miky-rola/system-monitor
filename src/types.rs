@@ -20,6 +20,17 @@ pub struct TemperatureMetrics {
     pub components: HashMap<String, TemperatureReading>,
 }
 
+impl TemperatureMetrics {
+    pub fn hottest_celsius(&self) -> Option<f32> {
+        self.components
+            .values()
+            .chain(&self.cpu_temp)
+            .chain(&self.gpu_temp)
+            .map(|reading| reading.celsius)
+            .reduce(f32::max)
+    }
+}
+
 #[allow(dead_code)]
 pub struct SystemMetrics {
     pub timestamp: Instant,
@@ -34,6 +45,54 @@ pub struct SystemMetrics {
     pub process_metrics: Vec<ProcessMetrics>,
     pub temp_files: TempFileMetrics,
     pub temperature: TemperatureMetrics,
+}
+
+impl SystemMetrics {
+    pub fn average_cpu_percent(&self) -> f64 {
+        if self.cpu_usage.is_empty() {
+            return 0.0;
+        }
+        f64::from(self.cpu_usage.iter().sum::<f32>() / self.cpu_usage.len() as f32)
+    }
+
+    pub fn memory_percent(&self) -> f64 {
+        if self.memory_total == 0 {
+            return 0.0;
+        }
+        self.memory_usage as f64 / self.memory_total as f64 * 100.0
+    }
+
+    pub fn fullest_disk_percent(&self) -> Option<f64> {
+        self.disk_usage
+            .values()
+            .filter(|disk| disk.total > 0)
+            .map(|disk| disk.used as f64 / disk.total as f64 * 100.0)
+            .reduce(f64::max)
+    }
+}
+
+#[cfg(test)]
+impl SystemMetrics {
+    pub fn fixture(cpu_percent: f32, memory_usage: u64, memory_total: u64) -> Self {
+        Self {
+            timestamp: Instant::now(),
+            cpu_usage: vec![cpu_percent],
+            memory_usage,
+            memory_total,
+            swap_usage: 0,
+            swap_total: 0,
+            network_rx: 0,
+            network_tx: 0,
+            disk_usage: HashMap::new(),
+            process_metrics: Vec::new(),
+            temp_files: TempFileMetrics::default(),
+            temperature: TemperatureMetrics {
+                cpu_temp: None,
+                gpu_temp: None,
+                components: HashMap::new(),
+            },
+        }
+    }
 }
 
 #[allow(dead_code)]
@@ -86,4 +145,83 @@ pub struct UsageTrend {
 pub struct NetworkTrend {
     pub rx_rate: f64,
     pub tx_rate: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reading(celsius: f32) -> TemperatureReading {
+        TemperatureReading { celsius, fahrenheit: celsius * 9.0 / 5.0 + 32.0 }
+    }
+
+    fn disk(used: u64, total: u64) -> DiskMetrics {
+        DiskMetrics { total, used, read_rate: 0.0, write_rate: 0.0 }
+    }
+
+    #[test]
+    fn average_cpu_spans_every_core() {
+        let mut metrics = SystemMetrics::fixture(10.0, 0, 100);
+        metrics.cpu_usage = vec![10.0, 30.0, 50.0];
+
+        assert_eq!(metrics.average_cpu_percent(), 30.0);
+    }
+
+    #[test]
+    fn average_cpu_is_zero_without_cores() {
+        let mut metrics = SystemMetrics::fixture(10.0, 0, 100);
+        metrics.cpu_usage = Vec::new();
+
+        assert_eq!(metrics.average_cpu_percent(), 0.0);
+    }
+
+    #[test]
+    fn memory_percent_is_used_over_total() {
+        assert_eq!(SystemMetrics::fixture(0.0, 85, 100).memory_percent(), 85.0);
+    }
+
+    #[test]
+    fn memory_percent_is_zero_without_memory() {
+        assert_eq!(SystemMetrics::fixture(0.0, 0, 0).memory_percent(), 0.0);
+    }
+
+    #[test]
+    fn fullest_disk_ignores_disks_without_capacity() {
+        let mut metrics = SystemMetrics::fixture(0.0, 0, 100);
+        metrics.disk_usage.insert("/".to_string(), disk(500, 1000));
+        metrics.disk_usage.insert("/data".to_string(), disk(950, 1000));
+        metrics.disk_usage.insert("/dev".to_string(), disk(0, 0));
+
+        assert_eq!(metrics.fullest_disk_percent(), Some(95.0));
+    }
+
+    #[test]
+    fn fullest_disk_is_none_without_disks() {
+        assert_eq!(SystemMetrics::fixture(0.0, 0, 100).fullest_disk_percent(), None);
+    }
+
+    #[test]
+    fn hottest_reading_covers_components_and_named_sensors() {
+        let mut temperature = TemperatureMetrics {
+            cpu_temp: Some(reading(71.0)),
+            gpu_temp: Some(reading(64.0)),
+            components: HashMap::new(),
+        };
+        temperature.components.insert("battery".to_string(), reading(33.0));
+        assert_eq!(temperature.hottest_celsius(), Some(71.0));
+
+        temperature.components.insert("pACC".to_string(), reading(88.5));
+        assert_eq!(temperature.hottest_celsius(), Some(88.5));
+    }
+
+    #[test]
+    fn hottest_reading_is_none_without_sensors() {
+        let temperature = TemperatureMetrics {
+            cpu_temp: None,
+            gpu_temp: None,
+            components: HashMap::new(),
+        };
+
+        assert_eq!(temperature.hottest_celsius(), None);
+    }
 }

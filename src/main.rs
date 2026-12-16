@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 use sysinfo::{System, SystemExt, PidExt};
 
 mod metrics;
+mod alerts;
 mod analysis;
 mod display;
 mod security;
@@ -164,7 +165,7 @@ fn run_monitor(cfg: &config::Config) {
     if cfg.notifications.enabled {
         if let Some(last_metrics) = metrics_history.last() {
             let mut notifier = notifications::NotificationManager::new(cfg.notifications.cooldown_secs);
-            notifier.check_and_notify(last_metrics, cfg);
+            notifier.dispatch(&alerts::threshold_alerts(last_metrics, cfg), cfg);
         }
     }
 
@@ -172,18 +173,8 @@ fn run_monitor(cfg: &config::Config) {
         if let Some(last_metrics) = metrics_history.last() {
             let max_temp = last_metrics
                 .temperature
-                .components
-                .values()
-                .map(|reading| reading.celsius)
-                .fold(f32::NEG_INFINITY, f32::max)
-                .max(
-                    last_metrics
-                        .temperature
-                        .cpu_temp
-                        .as_ref()
-                        .map(|reading| reading.celsius)
-                        .unwrap_or(f32::NEG_INFINITY),
-                );
+                .hottest_celsius()
+                .unwrap_or(f32::NEG_INFINITY);
 
             if max_temp > cfg.thresholds.temperature_celsius as f32
                 && prompt_apply_coolant(max_temp, cfg.thresholds.temperature_celsius)
