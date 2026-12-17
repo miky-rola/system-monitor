@@ -22,21 +22,32 @@ pub struct CoolantReport {
     pub errors: Vec<String>,
 }
 
+pub fn is_protected(process: &ProcessMetrics) -> bool {
+    let pid = process.pid.as_u32();
+    pid == std::process::id()
+        || pid == 0
+        || pid == 1
+        || CRITICAL_PROCESSES.contains(&process.name.to_lowercase().as_str())
+}
+
 pub fn select_targets<'a>(
     processes: &'a [ProcessMetrics],
     cfg: &CoolantConfig,
 ) -> Vec<&'a ProcessMetrics> {
-    let self_pid = std::process::id();
     let mut candidates: Vec<&ProcessMetrics> = processes
         .iter()
         .filter(|process| {
-            let pid = process.pid.as_u32();
             let name = process.name.to_lowercase();
+            let listed = |patterns: &[String]| {
+                patterns
+                    .iter()
+                    .map(|pattern| pattern.trim().to_lowercase())
+                    .any(|pattern| !pattern.is_empty() && name.contains(&pattern))
+            };
             process.cpu_usage > MIN_CPU_PERCENT
-                && pid != self_pid
-                && pid != 0
-                && pid != 1
-                && !CRITICAL_PROCESSES.contains(&name.as_str())
+                && !is_protected(process)
+                && (cfg.allow.is_empty() || listed(&cfg.allow))
+                && !listed(&cfg.deny)
         })
         .collect();
     candidates.sort_by(|a, b| b.cpu_usage.total_cmp(&a.cpu_usage));
@@ -103,13 +114,7 @@ mod tests {
     use super::*;
 
     fn process(name: &str, pid: usize, cpu_usage: f32) -> ProcessMetrics {
-        ProcessMetrics {
-            name: name.to_string(),
-            pid: sysinfo::Pid::from(pid),
-            cpu_usage,
-            memory_usage: 0,
-            disk_usage: 0,
-        }
+        ProcessMetrics::fixture(name, pid as u32, cpu_usage, 0)
     }
 
     fn target_pids(targets: &[&ProcessMetrics]) -> Vec<u32> {
@@ -118,10 +123,57 @@ mod tests {
 
     fn config(top_processes: usize) -> CoolantConfig {
         CoolantConfig {
-            enabled: true,
             top_processes,
-            nice_level: 15,
+            ..CoolantConfig::default()
         }
+    }
+
+    fn patterns(names: &[&str]) -> Vec<String> {
+        names.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn an_allow_list_limits_what_may_be_cooled() {
+        let processes = vec![
+            process("Google Chrome Helper", 400, 90.0),
+            process("ollama", 401, 80.0),
+            process("node", 402, 70.0),
+        ];
+        let cfg = CoolantConfig { allow: patterns(&["OLLAMA", "node"]), ..config(10) };
+
+        assert_eq!(target_pids(&select_targets(&processes, &cfg)), vec![401, 402]);
+    }
+
+    #[test]
+    fn a_deny_list_protects_matching_processes() {
+        let processes = vec![
+            process("Google Chrome Helper", 400, 90.0),
+            process("ollama", 401, 80.0),
+            process("node", 402, 70.0),
+        ];
+        let cfg = CoolantConfig { deny: patterns(&["chrome"]), ..config(10) };
+
+        assert_eq!(target_pids(&select_targets(&processes, &cfg)), vec![401, 402]);
+    }
+
+    #[test]
+    fn deny_wins_over_allow() {
+        let processes = vec![process("node", 402, 70.0), process("node-sass", 403, 60.0)];
+        let cfg = CoolantConfig {
+            allow: patterns(&["node"]),
+            deny: patterns(&["sass"]),
+            ..config(10)
+        };
+
+        assert_eq!(target_pids(&select_targets(&processes, &cfg)), vec![402]);
+    }
+
+    #[test]
+    fn blank_patterns_match_nothing() {
+        let processes = vec![process("node", 402, 70.0)];
+        let cfg = CoolantConfig { deny: patterns(&["", "  "]), ..config(10) };
+
+        assert_eq!(target_pids(&select_targets(&processes, &cfg)), vec![402]);
     }
 
     #[test]

@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 use sysinfo::{System, SystemExt, PidExt};
 
 mod metrics;
+mod alerts;
 mod analysis;
 mod display;
 mod security;
@@ -14,6 +15,11 @@ mod config;
 mod notifications;
 mod daemon;
 mod coolant;
+mod doctor;
+mod auto_coolant;
+mod status;
+mod watchdog;
+mod webhook;
 #[cfg(target_os = "macos")]
 mod temperature;
 
@@ -55,6 +61,39 @@ enum Commands {
     ShowTempFiles,
     CleanTemp,
     Config,
+    Status(StatusFlags),
+    Doctor(DoctorFlags),
+}
+
+#[derive(clap::Args)]
+struct DoctorFlags {
+    #[arg(long)]
+    prompt: bool,
+
+    #[arg(long)]
+    copy: bool,
+}
+
+#[derive(clap::Args)]
+#[group(multiple = false)]
+struct StatusFlags {
+    #[arg(long)]
+    short: bool,
+
+    #[arg(long)]
+    json: bool,
+}
+
+impl From<StatusFlags> for status::StatusFormat {
+    fn from(flags: StatusFlags) -> Self {
+        if flags.json {
+            Self::Json
+        } else if flags.short {
+            Self::Short
+        } else {
+            Self::Full
+        }
+    }
 }
 
 fn prompt_temp_file_age() -> Option<TempFileAge> {
@@ -164,7 +203,7 @@ fn run_monitor(cfg: &config::Config) {
     if cfg.notifications.enabled {
         if let Some(last_metrics) = metrics_history.last() {
             let mut notifier = notifications::NotificationManager::new(cfg.notifications.cooldown_secs);
-            notifier.check_and_notify(last_metrics, cfg);
+            notifier.dispatch(&alerts::threshold_alerts(last_metrics, cfg), cfg);
         }
     }
 
@@ -172,18 +211,8 @@ fn run_monitor(cfg: &config::Config) {
         if let Some(last_metrics) = metrics_history.last() {
             let max_temp = last_metrics
                 .temperature
-                .components
-                .values()
-                .map(|reading| reading.celsius)
-                .fold(f32::NEG_INFINITY, f32::max)
-                .max(
-                    last_metrics
-                        .temperature
-                        .cpu_temp
-                        .as_ref()
-                        .map(|reading| reading.celsius)
-                        .unwrap_or(f32::NEG_INFINITY),
-                );
+                .hottest_celsius()
+                .unwrap_or(f32::NEG_INFINITY);
 
             if max_temp > cfg.thresholds.temperature_celsius as f32
                 && prompt_apply_coolant(max_temp, cfg.thresholds.temperature_celsius)
@@ -269,13 +298,42 @@ fn main() {
         cfg.daemon.check_interval_secs = interval;
     }
 
-    println!("Advanced System Performance Monitor v{} Starting...\n", env!("CARGO_PKG_VERSION"));
+    let command = cli.command.unwrap_or(Commands::Monitor);
 
-    match cli.command {
-        None | Some(Commands::Monitor) => run_monitor(&cfg),
-        Some(Commands::Daemon) => daemon::run_daemon(&cfg),
-        Some(Commands::ShowTempFiles) => run_show_temp_files(),
-        Some(Commands::CleanTemp) => run_clean_temp(),
-        Some(Commands::Config) => config::display_config(&cfg),
+    match &command {
+        Commands::Monitor
+        | Commands::Daemon
+        | Commands::ShowTempFiles
+        | Commands::CleanTemp
+        | Commands::Config => {
+            println!("Advanced System Performance Monitor v{} Starting...\n", env!("CARGO_PKG_VERSION"));
+        }
+        Commands::Status(_) | Commands::Doctor(_) => {}
+    }
+
+    match command {
+        Commands::Monitor => run_monitor(&cfg),
+        Commands::Daemon => daemon::run_daemon(&cfg),
+        Commands::ShowTempFiles => run_show_temp_files(),
+        Commands::CleanTemp => run_clean_temp(),
+        Commands::Config => config::display_config(&cfg),
+        Commands::Status(flags) => {
+            let (_, metrics) = metrics::sample_once(MetricsScope::Light);
+            let snapshot = status::StatusSnapshot::capture(&metrics, &cfg);
+            println!("{}", snapshot.render(flags.into()));
+        }
+        Commands::Doctor(flags) => {
+            let format = if flags.prompt {
+                doctor::DoctorFormat::Prompt
+            } else {
+                doctor::DoctorFormat::Report
+            };
+            let destination = if flags.copy {
+                doctor::Destination::StdoutAndClipboard
+            } else {
+                doctor::Destination::Stdout
+            };
+            doctor::run(&cfg, format, destination);
+        }
     }
 }

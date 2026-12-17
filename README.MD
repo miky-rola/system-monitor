@@ -10,6 +10,9 @@ A lightweight, cross-platform system monitoring tool that runs in the background
 | Trend analysis | - | - | tracks patterns over time (increasing, volatile, steady) |
 | Anomaly detection | - | - | flags unusual network activity and resource spikes |
 | Desktop notifications | - | - | alerts you when thresholds are breached |
+| Remote alerts | - | - | webhook to Slack, Discord, ntfy or any URL |
+| Status bar / script output | - | - | `status --short` and `status --json` |
+| Per-process watch rules | - | - | alert when a named app exceeds a memory or CPU limit |
 | Background daemon | - | - | runs silently, no terminal needed |
 | Temperature monitoring | - | - | CPU/GPU temps with configurable warnings |
 | Temp file cleanup | - | - | find and clean old temp files by age |
@@ -76,6 +79,8 @@ git clone https://github.com/miky-rola/system-monitor && cd system-monitor && ca
 ```bash
 system-monitor                  # Full system report (30s collection)
 system-monitor daemon           # Background monitor with notifications
+system-monitor status           # Quick snapshot; --short or --json for status bars and scripts
+system-monitor doctor           # Diagnostic report with suggested commands; --prompt, --copy
 system-monitor show-temp-files  # List the 500 largest temp files with sizes and ages
 system-monitor clean-temp       # Interactively clean temp files by age
 system-monitor config           # Show config path and current settings
@@ -85,13 +90,127 @@ system-monitor config           # Show config path and current settings
 
 ```
 --config <path>    Use a custom config file
---no-notify        Disable desktop notifications
+--no-notify        Disable all alerts (desktop notifications and webhook)
 --interval <secs>  Override daemon check interval
 ```
 
 ### macOS notifications
 
 Alerts are delivered through macOS Notification Center. If they don't appear, allow notifications for **Script Editor** in System Settings → Notifications, and make sure Focus / Do Not Disturb is off. On Apple Silicon, CPU/GPU temperatures are read from the built-in thermal sensors — no extra setup needed.
+
+### Status bars and scripts
+
+`system-monitor status` takes one quick sample (well under a second) and prints
+it without the startup banner, so it can feed a status bar or a script:
+
+```bash
+system-monitor status            # a few readable lines
+system-monitor status --short    # CPU 14% | MEM 61% | 58°C | OK
+system-monitor status --json     # one line of JSON
+```
+
+`--short` ends with `OK`, or with `ALERT:` and the thresholds that are breached
+(for example `ALERT: memory, temperature`). The temperature is left out on
+machines without a sensor. `--json` has a stable shape:
+
+```json
+{"schema_version":1,"health":"ok","cpu_percent":14.2,"memory_percent":61.0,"swap_percent":12.5,"temperature_celsius":58.1,"disk_percent":71.3,"alerts":[],"top_processes":[{"name":"node","pid":4242,"cpu_percent":88.0,"memory_bytes":734003200}]}
+```
+
+`health` is `alert` whenever `alerts` is not empty, using the same thresholds as
+the daemon. `disk_percent` is the fullest disk. `swap_percent`,
+`temperature_celsius` and `disk_percent` are `null` when there is no such
+reading. A process's `cpu_percent` is per core, so 100 means one full core.
+
+A few ways to use it:
+
+```bash
+# tmux (~/.tmux.conf)
+set -g status-right '#(system-monitor status --short)'
+```
+
+```sh
+#!/bin/sh
+# SwiftBar: save as sysmon.10s.sh in your plugin folder
+system-monitor status --short
+```
+
+```json
+// Waybar
+"custom/sysmon": { "exec": "system-monitor status --short", "interval": 10 }
+```
+
+### Doctor
+
+`system-monitor doctor` prints one diagnostic report: vital signs, active alerts
+and other findings, the heaviest processes, the hottest sensors, temp-file
+totals, and commands you could run next (`renice`, `kill`,
+`system-monitor clean-temp`). It only prints the commands and never runs them,
+and it never suggests stopping a critical system process.
+
+```bash
+system-monitor doctor            # readable report
+system-monitor doctor --prompt   # Markdown, ready to paste into an AI assistant
+system-monitor doctor --copy     # also copy the output to the clipboard
+```
+
+`--prompt` leaves the hostname out, but it does list process names, so read it
+before sharing. `--copy` uses `pbcopy` on macOS, `clip` on Windows, and
+`wl-copy`, `xclip` or `xsel` on Linux.
+
+### Webhook alerts
+
+To get alerts on your phone or in a chat channel, which is the practical option
+on a headless server, add a webhook URL:
+
+```toml
+[notifications]
+desktop = false   # optional: skip desktop notifications on a headless machine
+webhook_url = "https://ntfy.sh/my-topic"
+```
+
+Every alert is then also sent there, with the same cooldown as desktop
+notifications. The payload is chosen from the URL:
+
+| URL host | What is sent |
+|---|---|
+| `hooks.slack.com` | Slack message (`{"text": ...}`) |
+| `discord.com` | Discord message (`{"content": ...}`) |
+| `ntfy.sh` | plain text with a `Title` header |
+| anything else | JSON with `source`, `host`, `kind`, `title` and `message` |
+
+Set `webhook_format` to `generic`, `slack`, `discord` or `ntfy` to choose
+yourself, for example for a self-hosted ntfy server. Pushover is not supported
+directly, because it needs a token and user key rather than a single URL.
+
+Webhooks are sent with the system `curl`, which must be on your `PATH`. It
+ships with macOS, Windows 10 and later, and most Linux distributions. The URL
+is treated as a secret: it is passed to `curl` on standard input, so it never
+shows up in the process list, and `system-monitor config` prints only its host.
+
+### Watch rules
+
+Watch rules let the daemon alert on specific apps, such as a leaking dev server
+or a local model that will not let go of the CPU:
+
+```toml
+[[watch]]
+process = "ollama"
+memory_mb = 8192     # combined memory, in MiB
+cpu_percent = 100    # combined CPU; 100 = one full core
+for_secs = 300       # only after the limit has been exceeded for 5 minutes
+
+[[watch]]
+process = "node"
+memory_mb = 4096
+```
+
+`process` matches any process whose name contains it, ignoring case, and the
+limits apply to the combined usage of everything that matches, so an app split
+across many helper processes is judged as a whole. Set `memory_mb`,
+`cpu_percent` or both. `for_secs` defaults to 0, which alerts on the first
+check over the limit. Watch alerts use the same channels and cooldown as the
+other alerts.
 
 ### Apply coolant
 
@@ -105,13 +224,35 @@ Apply coolant by lowering priority of the top CPU processes? [y/N]:
 
 Software can't physically cool the chip, so "coolant" means **reducing CPU load**:
 answering `y` lowers the OS scheduling priority of the heaviest CPU-consuming
-processes (`renice` on macOS/Linux, `PriorityClass = Idle` on Windows). This is
-reversible and never kills anything; critical system processes and the monitor
-itself are always skipped. The prompt only appears in interactive mode — the
-background daemon never throttles on its own.
+processes (`renice` on macOS/Linux, `PriorityClass = Idle` on Windows). It never
+kills anything; critical system processes and the monitor itself are always
+skipped. On macOS and Linux the lowered priority stays until the process
+restarts, because raising it again needs `sudo renice`.
 
 Configure it under `[coolant]` (see below): `enabled`, how many processes to
-target (`top_processes`), and the priority to set (`nice_level`).
+target (`top_processes`), and the priority to set (`nice_level`). Two lists
+narrow what may be throttled, both matching any process whose name contains the
+text, ignoring case: if `allow` is not empty only matching processes are
+touched, and anything matching `deny` is always left alone.
+
+#### Automatic coolant in the daemon
+
+By default the prompt only appears in interactive mode and the background daemon
+never throttles on its own. To let it act, opt in:
+
+```toml
+[coolant]
+auto_daemon = true
+consecutive_checks = 3        # checks in a row over the temperature threshold
+allow = ["ollama", "node"]    # optional
+deny = ["postgres"]           # optional
+```
+
+The daemon then applies coolant once a sensor has stayed over
+`thresholds.temperature_celsius` for `consecutive_checks` checks in a row. It
+throttles each process only once, logs what it did, and sends a
+"Coolant applied" alert. Because the change lasts until a process restarts, an
+`allow` list is a good idea.
 
 ## Running as a service
 

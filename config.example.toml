@@ -11,17 +11,34 @@ swap_percent = 80.0         # swap usage alert threshold
 browser_memory_mb = 1024.0  # browser memory alert threshold (MB)
 
 [notifications]
-enabled = true
+enabled = true            # master switch for every alert channel
+desktop = true            # desktop notifications; set to false on a headless machine
 cpu_alert = true
 memory_alert = true
 temperature_alert = true
 disk_alert = true
 cooldown_secs = 300       # minimum seconds between repeat alerts
+# webhook_url = "https://ntfy.sh/my-topic"  # also POST every alert here (needs curl on PATH)
+# webhook_format = "auto"                   # auto | generic | slack | discord | ntfy
 
 [daemon]
 check_interval_secs = 60  # how often daemon checks metrics
 
 [coolant]
-enabled = true       # offer to throttle hot processes in interactive monitor mode
-top_processes = 3    # how many top CPU processes to lower priority of
-nice_level = 15      # scheduling priority to set (higher = lower priority)
+enabled = true            # master switch; offers to throttle hot processes in interactive monitor mode
+top_processes = 3         # how many top CPU processes to lower priority of
+nice_level = 15           # scheduling priority to set (higher = lower priority)
+auto_daemon = false       # let the daemon apply coolant on its own after sustained heat
+consecutive_checks = 3    # checks in a row over the temperature threshold before the daemon acts
+allow = []                # if not empty, only processes whose name contains one of these are throttled
+deny = []                 # processes whose name contains one of these are never throttled
+
+# Watch rules: the daemon alerts when the combined usage of every process whose
+# name contains `process` (case-insensitive) goes over a limit. Repeat the
+# [[watch]] block for each rule.
+#
+# [[watch]]
+# process = "ollama"
+# memory_mb = 8192        # combined memory, in MiB
+# cpu_percent = 100       # combined CPU; 100 = one full core
+# for_secs = 300          # alert only after the limit has been exceeded for this long
